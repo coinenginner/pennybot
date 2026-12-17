@@ -1,5 +1,5 @@
 """
-Penny Stock Tarayici + Backtest + Telefon Bildirimi (ntfy)
+Hisse Tarayici ($5-$30) + Backtest + Telefon Bildirimi (ntfy)
 
 Kurulum:   pip install yfinance pandas numpy requests
 Backtest:  python penny_bot.py backtest --limit 800
@@ -24,9 +24,9 @@ import requests
 
 # ---------------- AYARLAR ----------------
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "BURAYA-KENDI-GIZLI-KONUN")
-PRICE_MIN, PRICE_MAX = 0.50, 5.00   # penny stock fiyat araligi ($)
-MIN_DOLLAR_VOL = 300_000            # 20 gunluk ort. gunluk dolar hacmi (likidite filtresi)
-ROCKET = 0.30                       # "roket" tanimi: 5 gun icinde %30+ zirve
+PRICE_MIN, PRICE_MAX = 5.00, 30.00  # hisse fiyat araligi ($): kucuk/orta sirketler
+MIN_DOLLAR_VOL = 2_000_000            # 20 gunluk ort. gunluk dolar hacmi (likidite filtresi)
+ROCKET = 0.15                       # "roket" tanimi: 5 gun icinde %15+ zirve
 HORIZON = 5                         # kac gun ileriye bakilacak
 SCORE_THRESHOLD = 70                # alarm esigi (backtest ile ayarla)
 TOP_N = 10
@@ -34,21 +34,21 @@ SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "PennyBot ornek@eposta.com")  
 INSIDER_DAYS = 14          # son kac gunun yonetici alimlarina bakilsin
 INSIDER_MIN_USD = 10_000   # bu tutarin ustundeki alimlar sayilir
 INSIDER_BONUS = 20
-COST = 0.03               # gidis-donus tahmini spread/kayma maliyeti (%3)
+COST = 0.01               # gidis-donus tahmini spread/kayma maliyeti (%1)
 STOP = 0.10               # canli alarmda onerilen stop-loss
 TARGET = 0.20             # canli alarmda onerilen kar hedefi
 # Backtest'te denenen stratejiler: stop=ilk stop, trail=zirveden takip stop, hold=maks gun,
 # target=kar hedefi (None=yok, kazanani kos), pullback=sinyal kapanisindan bu kadar dusunce limit alis
 STRATEGIES = [
-    ("A sabit 10/20 (eski)", dict(hold=5, stop=0.10, trail=None, target=0.20, pullback=None)),
-    ("B takip%15 10gun", dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=None)),
-    ("C takip%20 15gun", dict(hold=15, stop=0.20, trail=0.20, target=None, pullback=None)),
-    ("D takip%12 +50hedef", dict(hold=10, stop=0.15, trail=0.12, target=0.50, pullback=None)),
-    ("E geri cekilme%5", dict(hold=10, stop=0.12, trail=0.15, target=None, pullback=0.05)),
-    ("F geri cekilme%8", dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=0.08)),
-    ("G geri cekilme%5 10/20", dict(hold=5, stop=0.10, trail=None, target=0.20, pullback=0.05)),
+    ("A sabit 7/15", dict(hold=5, stop=0.07, trail=None, target=0.15, pullback=None)),
+    ("B takip%10 10gun", dict(hold=10, stop=0.10, trail=0.10, target=None, pullback=None)),
+    ("C takip%12 15gun", dict(hold=15, stop=0.12, trail=0.12, target=None, pullback=None)),
+    ("D takip%8 +30hedef", dict(hold=10, stop=0.10, trail=0.08, target=0.30, pullback=None)),
+    ("E geri cekilme%3", dict(hold=10, stop=0.08, trail=0.10, target=None, pullback=0.03)),
+    ("F geri cekilme%5", dict(hold=10, stop=0.10, trail=0.10, target=None, pullback=0.05)),
+    ("G geri cekilme%3 7/15", dict(hold=5, stop=0.07, trail=None, target=0.15, pullback=0.03)),
 ]
-LIVE = dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=None)  # canli alarmda onerilen kurallar (backtest sonrasi guncellenir)
+LIVE = dict(hold=10, stop=0.10, trail=0.10, target=None, pullback=None)  # canli alarmda onerilen kurallar (backtest sonrasi guncellenir)
 NAMES = {}
 SCAN_EVERY_MIN = 30
 # -----------------------------------------
@@ -382,7 +382,7 @@ def scan(limit=None):
         lines.append(txt)
     msg = "\n\n".join(lines)
     print(msg)
-    notify("Penny Stock Alarmi", msg + "\n\nYatirim tavsiyesi degildir. Stop-loss kullan.")
+    notify("Hisse Alarmi", msg + "\n\nYatirim tavsiyesi degildir. Stop-loss kullan.")
 
 
 def main():
