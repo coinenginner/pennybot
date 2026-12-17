@@ -13,6 +13,7 @@ UYARI: Bu bir egitim/arastirma araci. Kar garantisi vermez, yatirim tavsiyesi de
 """
 import argparse
 import io
+import json
 import os
 import time
 import xml.etree.ElementTree as ET
@@ -28,7 +29,7 @@ PRICE_MIN, PRICE_MAX = 5.00, 30.00  # hisse fiyat araligi ($): kucuk/orta sirket
 MIN_DOLLAR_VOL = 2_000_000            # 20 gunluk ort. gunluk dolar hacmi (likidite filtresi)
 ROCKET = 0.15                       # "roket" tanimi: 5 gun icinde %15+ zirve
 HORIZON = 5                         # kac gun ileriye bakilacak
-SCORE_THRESHOLD = 70                # alarm esigi (backtest ile ayarla)
+SCORE_THRESHOLD = 80                # alarm esigi (backtest ile ayarla)
 TOP_N = 10
 SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "PennyBot ornek@eposta.com")  # SEC zorunlu: kendi e-postani yaz
 INSIDER_DAYS = 14          # son kac gunun yonetici alimlarina bakilsin
@@ -180,6 +181,8 @@ def backtest(data):
     base = (all_["fwd_max"] >= ROCKET).mean()
     print(f"\nIncelenen gun-hisse sayisi: {len(all_):,}")
     print(f"Baz oran (rastgele gun, {HORIZON} gunde %{ROCKET*100:.0f}+ zirve): %{base*100:.2f}")
+    out = dict(generated_at=datetime.utcnow().isoformat() + "Z", days=int(len(all_)), base_rate=round(base * 100, 2),
+               rocket=ROCKET, horizon=HORIZON, cost=COST, score_quality=[], strategies=[])
     print("\n=== SKOR KALITESI ===")
     print(f"{'Esik':>5} {'Sinyal':>8} {'Isabet%':>8} {'Lift':>6}")
     for thr in (60, 70, 80, 90):
@@ -187,6 +190,7 @@ def backtest(data):
         if len(sub) >= 20:
             hit = (sub["fwd_max"] >= ROCKET).mean()
             print(f"{thr:>5} {len(sub):>8} {hit*100:>8.2f} {hit/base:>6.2f}")
+            out["score_quality"].append(dict(thr=thr, n=int(len(sub)), hit=round(hit * 100, 2), lift=round(hit / base, 2)))
     print(f"\n=== STRATEJI KARSILASTIRMA (maliyet %{COST*100:.0f} dahil, islem basina getiri) ===")
     print(f"{'Esik':>4} {'Strateji':<24} {'Islem':>6} {'Kaz%':>5} {'Ort%':>6} {'Med%':>6} {'PF':>5}")
     best = None
@@ -201,6 +205,8 @@ def backtest(data):
             gain, loss = r[r > 0].sum(), -r[r < 0].sum()
             pf = gain / loss if loss else float("nan")
             print(f"{thr:>4} {name:<24} {len(r):>6} {(r>0).mean()*100:>5.1f} {r.mean()*100:>6.2f} {r.median()*100:>6.2f} {pf:>5.2f}")
+            out["strategies"].append(dict(thr=thr, name=name, n=int(len(r)), win=round((r > 0).mean() * 100, 1),
+                                          avg=round(r.mean() * 100, 2), med=round(r.median() * 100, 2), pf=round(pf, 2)))
             if best is None or r.mean() > best[0]:
                 best = (r.mean(), thr, i, name)
     if best:
@@ -211,6 +217,7 @@ def backtest(data):
         print(f"\nEn iyi satir: esik {thr}, {name}")
         print(f"  Ilk yarim donem ort%: {h1.mean()*100:.2f} | Ikinci yarim donem ort%: {h2.mean()*100:.2f}")
         print("  (Iki donemde de pozitifse daha guvenilir; biri negatifse sans eseri olabilir.)")
+    write_json("backtest.json", out)
     print("\nOkuma: Ort% pozitif ve PF (kazanc/kayip orani) > 1.2 ise umut var; PF < 1 ise para kaybettiriyor.")
     print("Not: Yonetici alimi (Form 4) sadece canli taramada skora girer, backtest'te yoktur.")
     print("Not: Veri sadece su an listede kalan hisseleri icerir (survivorship bias), sonuclar iyimser olabilir.")
@@ -261,12 +268,40 @@ def prefilter(tickers):
 
 
 # ---------------- TARAMA + ALARM ----------------
+def write_json(name, obj):
+    os.makedirs("docs", exist_ok=True)
+
+    def clean(x):
+        if isinstance(x, float) and x != x:
+            return None
+        if isinstance(x, dict):
+            return {k: clean(v) for k, v in x.items()}
+        if isinstance(x, list):
+            return [clean(v) for v in x]
+        return x
+
+    with open(os.path.join("docs", name), "w", encoding="utf-8") as f:
+        json.dump(clean(obj), f, ensure_ascii=False)
+
+
+def page_url():
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    if "/" in repo:
+        owner, name = repo.split("/", 1)
+        return f"https://{owner.lower()}.github.io/{name}/"
+    return None
+
+
 def notify(title, message):
     if NTFY_TOPIC.startswith("BURAYA"):
         print("[ntfy ayarlanmamis] ", title, "\n", message)
         return
+    headers = {"Title": title, "Priority": "high"}
+    url = page_url()
+    if url:
+        headers["Click"] = url  # bildirime dokununca sayfa acilir
     requests.post(f"https://ntfy.sh/{NTFY_TOPIC}", data=message.encode("utf-8"),
-                  headers={"Title": title, "Priority": "high"}, timeout=15)
+                  headers=headers, timeout=15)
 
 
 _CIK = {}
@@ -355,30 +390,56 @@ def scan(limit=None):
         if len(df) < 70:
             continue
         f = add_features(df).iloc[-1]
-        if f["eligible"] and f["score"] >= SCORE_THRESHOLD - INSIDER_BONUS:
-            cands.append([t, float(f["score"]), float(f["Close"]), float(f["vol_ratio"]),
-                          bool(f["obv_accum"]), 0.0, []])
-    cands.sort(key=lambda x: -x[1])
+        if f["eligible"] and f["score"] >= SCORE_THRESHOLD - INSIDER_BONUS - 10:  # izleme listesi icin biraz genis
+            cands.append(dict(ticker=t, name=NAMES.get(t, ""), price=round(float(f["Close"]), 2),
+                              score=float(f["score"]), vol_ratio=round(float(f["vol_ratio"]), 1),
+                              insider_usd=0, roles=[], spark=[round(float(x), 2) for x in df["Close"].tail(30)]))
+    cands.sort(key=lambda x: -x["score"])
     cands = cands[:40]
-    for row in cands:  # yonetici alimi sadece adaylar icin sorgulanir
-        usd, n, roles = insider_buys(row[0])
+    for c in cands:  # yonetici alimi sadece adaylar icin sorgulanir
+        usd, n, roles = insider_buys(c["ticker"])
         if usd >= INSIDER_MIN_USD:
-            row[1] += INSIDER_BONUS
-            row[5], row[6] = usd, roles
-    rows = [r for r in cands if r[1] >= SCORE_THRESHOLD]
-    rows.sort(key=lambda x: -x[1])
-    rows = rows[:TOP_N]
-    if not rows:
+            c["score"] += INSIDER_BONUS
+            c["insider_usd"], c["roles"] = round(usd), roles
+    cands.sort(key=lambda x: -x["score"])
+    for c in cands:
+        c["alert"] = c["score"] >= SCORE_THRESHOLD
+        c["rules"] = live_rules(c["price"])
+    alerts = [c for c in cands if c["alert"]][:TOP_N]
+
+    # Gecmis sinyaller (sayfada "simdi ne durumda" gostermek icin)
+    try:
+        with open(os.path.join("docs", "history.json"), encoding="utf-8") as fh:
+            hist = json.load(fh)
+    except Exception:
+        hist = []
+    today = datetime.utcnow().strftime("%Y-%m-%d")
+    seen = {(h["date"], h["ticker"]) for h in hist}
+    for c in alerts:
+        if (today, c["ticker"]) not in seen:
+            hist.append(dict(date=today, ticker=c["ticker"], name=c["name"], price=c["price"], score=round(c["score"])))
+    cutoff = (datetime.utcnow() - timedelta(days=45)).strftime("%Y-%m-%d")
+    hist = [h for h in hist if h["date"] >= cutoff][-300:]
+    write_json("history.json", hist)
+    hist_out = []
+    for h in hist:
+        now = None
+        if h["ticker"] in data and len(data[h["ticker"]]):
+            now = round(float(data[h["ticker"]]["Close"].iloc[-1]), 2)
+        hist_out.append({**h, "now": now, "ret": round((now / h["price"] - 1) * 100, 1) if now else None})
+    write_json("data.json", dict(generated_at=datetime.utcnow().isoformat() + "Z", universe=len(data),
+                                 threshold=SCORE_THRESHOLD, items=cands[:25], history=hist_out))
+
+    if not alerts:
         print("Esigi gecen hisse yok.")
         return
     lines = []
-    for n, (t, s_, p, v, acc, usd, roles) in enumerate(rows, 1):
-        name = NAMES.get(t, "")[:35]
-        txt = (f"{n}) {t} - {name}\n"
-               f"   Fiyat ${p:.2f} | Skor {s_:.0f} | Hacim x{v:.1f}\n"
-               f"   {live_rules(p)}")
-        if usd:
-            txt += f"\n   Yonetici alimi: ${usd:,.0f} ({', '.join(roles)})"
+    for n, c in enumerate(alerts, 1):
+        txt = (f"{n}) {c['ticker']} - {c['name'][:35]}\n"
+               f"   Fiyat ${c['price']:.2f} | Skor {c['score']:.0f} | Hacim x{c['vol_ratio']:.1f}\n"
+               f"   {c['rules']}")
+        if c["insider_usd"]:
+            txt += f"\n   Yonetici alimi: ${c['insider_usd']:,.0f} ({', '.join(c['roles'])})"
         lines.append(txt)
     msg = "\n\n".join(lines)
     print(msg)
