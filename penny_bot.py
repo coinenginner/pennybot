@@ -37,7 +37,18 @@ INSIDER_BONUS = 20
 COST = 0.03               # gidis-donus tahmini spread/kayma maliyeti (%3)
 STOP = 0.10               # canli alarmda onerilen stop-loss
 TARGET = 0.20             # canli alarmda onerilen kar hedefi
-EXITS = [(0.10, 0.20), (0.10, 0.30), (0.15, 0.30), (0.08, 0.15)]  # backtest (stop, hedef)
+# Backtest'te denenen stratejiler: stop=ilk stop, trail=zirveden takip stop, hold=maks gun,
+# target=kar hedefi (None=yok, kazanani kos), pullback=sinyal kapanisindan bu kadar dusunce limit alis
+STRATEGIES = [
+    ("A sabit 10/20 (eski)", dict(hold=5, stop=0.10, trail=None, target=0.20, pullback=None)),
+    ("B takip%15 10gun", dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=None)),
+    ("C takip%20 15gun", dict(hold=15, stop=0.20, trail=0.20, target=None, pullback=None)),
+    ("D takip%12 +50hedef", dict(hold=10, stop=0.15, trail=0.12, target=0.50, pullback=None)),
+    ("E geri cekilme%5", dict(hold=10, stop=0.12, trail=0.15, target=None, pullback=0.05)),
+    ("F geri cekilme%8", dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=0.08)),
+    ("G geri cekilme%5 10/20", dict(hold=5, stop=0.10, trail=None, target=0.20, pullback=0.05)),
+]
+LIVE = dict(hold=10, stop=0.15, trail=0.15, target=None, pullback=None)  # canli alarmda onerilen kurallar (backtest sonrasi guncellenir)
 NAMES = {}
 SCAN_EVERY_MIN = 30
 # -----------------------------------------
@@ -102,25 +113,53 @@ def add_features(df):
     return d
 
 
-def simulate_exit(d, stop, target, cost=COST):
-    """Sinyal gunu ertesi acilistan gir; stop/hedef/5. gun kapanisindan hangisi once olursa cik.
-    Ayni gun hem stop hem hedef gorulurse temkinli davranip stop varsayilir."""
-    entry = d["Open"].shift(-1)
-    sp, tp = entry * (1 - stop), entry * (1 + target)
-    res = pd.Series(np.nan, index=d.index)
-    done = pd.Series(False, index=d.index)
-    for k in range(1, HORIZON + 1):
-        lo, hi, op = d["Low"].shift(-k), d["High"].shift(-k), d["Open"].shift(-k)
-        hit_stop = (~done) & (lo <= sp)
-        hit_tgt = (~done) & (~hit_stop) & (hi >= tp)
-        exit_px = np.where(op < sp, op, sp)  # asagi bosluk varsa acilista cik
-        res[hit_stop] = (exit_px[hit_stop.values] / entry[hit_stop] - 1)
-        res[hit_tgt] = target
-        done = done | hit_stop | hit_tgt
-    last = d["Close"].shift(-HORIZON) / entry - 1
-    res[~done] = last[~done]
-    res[entry.isna() | d["Close"].shift(-HORIZON).isna()] = np.nan
-    return res - cost
+def simulate_v2(d, hold, stop, trail, target, pullback, cost=COST):
+    """Sinyal gunu kapanisindan sonra gir (ertesi acilis ya da geri cekilme limit emri, 3 gun gecerli).
+    Cikis: ilk stop / zirveden takip stop / hedef / giristen 'hold' gun sonraki kapanis.
+    Ayni gun hem stop hem hedef olursa temkinli davranip stop varsayilir."""
+    o, h, l, c = [d[x].to_numpy(float) for x in ("Open", "High", "Low", "Close")]
+    n = len(d)
+    i = np.arange(n)
+    entry = np.full(n, np.nan)
+    fillday = np.ones(n, int)
+    if pullback is None:
+        ok = i + 1 < n
+        entry[ok] = o[i[ok] + 1]
+    else:
+        limit = c * (1 - pullback)
+        for k in (1, 2, 3):
+            j = i + k
+            ok = j < n
+            lo = np.full(n, np.nan)
+            op = np.full(n, np.nan)
+            lo[ok], op[ok] = l[j[ok]], o[j[ok]]
+            fill = np.isnan(entry) & (lo <= limit)
+            entry[fill] = np.minimum(limit[fill], op[fill])
+            fillday[fill] = k
+    valid = ~np.isnan(entry) & (i + fillday + hold < n)
+    res = np.full(n, np.nan)
+    done = np.zeros(n, bool)
+    peak = entry.copy()
+    for m in range(hold + 1):
+        j = np.minimum(i + fillday + m, n - 1)
+        hi, lo, op = h[j], l[j], o[j]
+        cur = entry * (1 - stop)
+        if trail:
+            cur = np.maximum(cur, peak * (1 - trail))
+        hit = ~done & valid & (lo <= cur)
+        px = np.where(op < cur, op, cur)
+        res[hit] = px[hit] / entry[hit] - 1
+        done |= hit
+        if target:
+            ht = ~done & valid & (hi >= entry * (1 + target))
+            res[ht] = target
+            done |= ht
+        peak = np.where(done, peak, np.maximum(peak, hi))
+    jx = np.minimum(i + fillday + hold, n - 1)
+    tx = ~done & valid
+    res[tx] = c[jx][tx] / entry[tx] - 1
+    res[~valid] = np.nan
+    return pd.Series(res - cost, index=d.index)
 
 
 def backtest(data):
@@ -129,8 +168,8 @@ def backtest(data):
         if len(df) < 120:
             continue
         f = add_features(df)
-        for i, (st, tg) in enumerate(EXITS):
-            f[f"ex{i}"] = simulate_exit(f, st, tg)
+        for i, (_, cfg) in enumerate(STRATEGIES):
+            f[f"s{i}"] = simulate_v2(f, **cfg)
         f["ticker"] = t
         frames.append(f)
     if not frames:
@@ -148,20 +187,31 @@ def backtest(data):
         if len(sub) >= 20:
             hit = (sub["fwd_max"] >= ROCKET).mean()
             print(f"{thr:>5} {len(sub):>8} {hit*100:>8.2f} {hit/base:>6.2f}")
-    print(f"\n=== CIKIS SIMULASYONU (maliyet %{COST*100:.0f} dahil, islem basina getiri) ===")
-    print(f"{'Esik':>5} {'Stop':>5} {'Hedef':>6} {'Islem':>7} {'Kazanc%':>8} {'Ort%':>7} {'Medyan%':>8} {'ProfitF':>8}")
+    print(f"\n=== STRATEJI KARSILASTIRMA (maliyet %{COST*100:.0f} dahil, islem basina getiri) ===")
+    print(f"{'Esik':>4} {'Strateji':<24} {'Islem':>6} {'Kaz%':>5} {'Ort%':>6} {'Med%':>6} {'PF':>5}")
+    best = None
     for thr in (70, 80, 90):
         sub = all_[all_["score"] >= thr]
         if len(sub) < 20:
             continue
-        for i, (st, tg) in enumerate(EXITS):
-            r = sub[f"ex{i}"].dropna()
+        for i, (name, _) in enumerate(STRATEGIES):
+            r = sub[f"s{i}"].dropna()
+            if len(r) < 20:
+                continue
             gain, loss = r[r > 0].sum(), -r[r < 0].sum()
             pf = gain / loss if loss else float("nan")
-            print(f"{thr:>5} {st*100:>4.0f}% {tg*100:>5.0f}% {len(r):>7} {(r>0).mean()*100:>8.1f} "
-                  f"{r.mean()*100:>7.2f} {r.median()*100:>8.2f} {pf:>8.2f}")
-    print("\nOkuma: 'Ort%' islem basina ortalama getiri. Pozitif ve ProfitF > 1.2 ise umut var; "
-          "negatif/1'in altindaysa bu kurallarla para kazandirmiyor demektir.")
+            print(f"{thr:>4} {name:<24} {len(r):>6} {(r>0).mean()*100:>5.1f} {r.mean()*100:>6.2f} {r.median()*100:>6.2f} {pf:>5.2f}")
+            if best is None or r.mean() > best[0]:
+                best = (r.mean(), thr, i, name)
+    if best:
+        _, thr, i, name = best
+        sub = all_[all_["score"] >= thr].dropna(subset=[f"s{i}"]).sort_index()
+        mid = sub.index.sort_values()[len(sub) // 2]
+        h1, h2 = sub[sub.index <= mid][f"s{i}"], sub[sub.index > mid][f"s{i}"]
+        print(f"\nEn iyi satir: esik {thr}, {name}")
+        print(f"  Ilk yarim donem ort%: {h1.mean()*100:.2f} | Ikinci yarim donem ort%: {h2.mean()*100:.2f}")
+        print("  (Iki donemde de pozitifse daha guvenilir; biri negatifse sans eseri olabilir.)")
+    print("\nOkuma: Ort% pozitif ve PF (kazanc/kayip orani) > 1.2 ise umut var; PF < 1 ise para kaybettiriyor.")
     print("Not: Yonetici alimi (Form 4) sadece canli taramada skora girer, backtest'te yoktur.")
     print("Not: Veri sadece su an listede kalan hisseleri icerir (survivorship bias), sonuclar iyimser olabilir.")
 
@@ -285,6 +335,17 @@ def insider_buys(ticker, days=INSIDER_DAYS):
         return 0.0, 0, []
 
 
+def live_rules(p):
+    L = LIVE
+    entry = p * (1 - L["pullback"]) if L["pullback"] else p
+    txt = ("Giris limiti" if L["pullback"] else "Giris ~") + f" ${entry:.2f} | Ilk stop ${entry*(1-L['stop']):.2f} (-%{L['stop']*100:.0f})"
+    if L["trail"]:
+        txt += f" | sonra zirveden %{L['trail']*100:.0f} takip stop"
+    if L["target"]:
+        txt += f" | hedef +%{L['target']*100:.0f}"
+    return txt + f" | en gec {L['hold']} gun"
+
+
 def scan(limit=None):
     tickers = prefilter(load_universe(limit))
     print(f"Fiyat araligina uyan hisse: {len(tickers)}")
@@ -315,7 +376,7 @@ def scan(limit=None):
         name = NAMES.get(t, "")[:35]
         txt = (f"{n}) {t} - {name}\n"
                f"   Fiyat ${p:.2f} | Skor {s_:.0f} | Hacim x{v:.1f}\n"
-               f"   Stop ${p*(1-STOP):.2f} (-%{STOP*100:.0f}) | Hedef ${p*(1+TARGET):.2f} (+%{TARGET*100:.0f})")
+               f"   {live_rules(p)}")
         if usd:
             txt += f"\n   Yonetici alimi: ${usd:,.0f} ({', '.join(roles)})"
         lines.append(txt)
