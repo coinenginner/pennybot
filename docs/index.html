@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hisse Tarayici</title>
+<style>
+:root{--bg:#0b0f17;--card:#141b27;--line:#222c3d;--txt:#e8edf5;--mut:#8b97ab;--up:#2ecc8f;--dn:#ff5d6c;--acc:#5b9dff;--warn:#f5b84a}
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:760px;padding:16px 16px 48px;background:var(--bg);color:var(--txt);font:15px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+h1{font-size:22px;margin:6px 0 2px}
+h2{font-size:17px;margin:30px 0 10px}
+.sub{color:var(--mut);font-size:13px}
+.banner{background:#2a2112;border:1px solid #5a4516;color:#f7d98b;padding:12px 14px;border-radius:12px;margin:14px 0;font-size:13.5px}
+.banner.ok{background:#10281d;border-color:#1d5a3b;color:#a6efc8}
+.tabs{display:flex;gap:8px;margin:12px 0}
+.tab{flex:1;padding:10px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--mut);font-weight:600;font-size:14px;cursor:pointer}
+.tab.on{background:var(--acc);color:#06101f;border-color:var(--acc)}
+.card{display:block;text-decoration:none;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px;margin-bottom:10px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:10px}
+.tk{font-size:20px;font-weight:700;letter-spacing:.3px}
+.nm{color:var(--mut);font-size:12.5px;margin-top:1px}
+.price{font-size:18px;font-weight:600}
+.badge{font-size:11px;font-weight:700;padding:3px 8px;border-radius:99px;background:#16324f;color:#8cc2ff}
+.badge.al{background:#10341f;color:var(--up)}
+.bar{height:7px;border-radius:9px;background:#1d2636;margin:12px 0 8px;overflow:hidden}
+.bar i{display:block;height:100%;border-radius:9px;background:linear-gradient(90deg,#5b9dff,#2ecc8f)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.chip{font-size:12px;padding:3px 9px;border-radius:8px;background:#1b2434;color:#c5cfdf}
+.chip.in{background:#3a2d0f;color:var(--warn)}
+.rules{margin-top:9px;color:var(--mut);font-size:12.5px}
+.empty{color:var(--mut);padding:18px;text-align:center;border:1px dashed var(--line);border-radius:12px}
+table{width:100%;border-collapse:collapse;font-size:13.5px}
+th,td{padding:8px 6px;text-align:right;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:600;font-size:12px}
+.up{color:var(--up)}.dn{color:var(--dn)}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.lift{display:flex;align-items:center;gap:10px;margin:9px 0;font-size:13px}
+.lift b{width:56px}
+.lift .t{flex:1;height:14px;background:#1d2636;border-radius:7px;position:relative}
+.lift .t i{position:absolute;left:0;top:0;bottom:0;border-radius:7px;background:var(--acc)}
+.lift .t u{position:absolute;top:-3px;bottom:-3px;width:2px;background:var(--warn)}
+.dv{display:flex;align-items:center;gap:8px;margin:8px 0;font-size:12.5px}
+.dv .n{width:132px;color:#c5cfdf}
+.dv .z{flex:1;height:16px;position:relative;background:#1d2636;border-radius:6px}
+.dv .z:after{content:"";position:absolute;left:50%;top:-2px;bottom:-2px;width:1px;background:#51607a}
+.dv .z i{position:absolute;top:2px;bottom:2px;border-radius:4px}
+.dv .v{width:84px;text-align:right}
+.note{color:var(--mut);font-size:12px;margin-top:10px}
+</style>
+</head>
+<body>
+<h1>Hisse Tarayici</h1>
+<div class="sub" id="stamp">Yukleniyor...</div>
+<div class="banner" id="verdict"></div>
+
+<h2>Bugunun listesi</h2>
+<div class="tabs"><button class="tab on" id="t1">Alarm</button><button class="tab" id="t2">Izleme</button></div>
+<div id="list"></div>
+
+<h2>Son sinyaller</h2>
+<div class="panel" id="hist"></div>
+
+<h2>Backtest ozeti</h2>
+<div class="panel" id="bt"></div>
+
+<div class="note">Bu sayfa yatirim tavsiyesi degildir. Hisse adina dokununca Yahoo Finance sayfasi acilir, alim kararindan once sirketi ve haberleri kendin incele.</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s == null ? "" : s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const num = (x, d) => x == null ? "-" : Number(x).toFixed(d == null ? 2 : d);
+async function load(name) {
+  try { const r = await fetch(name + "?t=" + Date.now()); if (!r.ok) throw 0; return await r.json(); }
+  catch (e) { return null; }
+}
+function spark(a) {
+  if (!a || a.length < 2) return "";
+  const w = 110, h = 34, mn = Math.min(...a), mx = Math.max(...a), sp = (mx - mn) || 1;
+  const pts = a.map((v, i) => (i * w / (a.length - 1)).toFixed(1) + "," + (h - 3 - (v - mn) / sp * (h - 6)).toFixed(1)).join(" ");
+  const col = a[a.length - 1] >= a[0] ? "#2ecc8f" : "#ff5d6c";
+  return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + " " + h + '"><polyline fill="none" stroke="' + col + '" stroke-width="2" stroke-linejoin="round" points="' + pts + '"/></svg>';
+}
+let DATA = null, TAB = 1;
+function card(it) {
+  const chips = ['<span class="chip">Hacim x' + num(it.vol_ratio, 1) + "</span>"];
+  if (it.insider_usd) chips.push('<span class="chip in">Yonetici alimi $' + Math.round(it.insider_usd).toLocaleString("en-US") + (it.roles && it.roles.length ? " (" + esc(it.roles.join(", ")) + ")" : "") + "</span>");
+  const w = Math.max(4, Math.min(100, (it.score || 0) / 1.2));
+  return '<a class="card" target="_blank" rel="noopener" href="https://finance.yahoo.com/quote/' + encodeURIComponent(it.ticker) + '">' +
+    '<div class="row"><div><div class="tk">' + esc(it.ticker) + '</div><div class="nm">' + esc(it.name) + "</div></div>" +
+    '<div style="text-align:right"><div class="price">$' + num(it.price) + "</div>" + spark(it.spark) + "</div></div>" +
+    '<div class="row" style="margin-top:10px"><span class="badge' + (it.alert ? " al" : "") + '">' + (it.alert ? "ALARM" : "IZLEME") + '</span><span class="sub">Skor ' + Math.round(it.score) + "</span></div>" +
+    '<div class="bar"><i style="width:' + w + '%"></i></div><div class="chips">' + chips.join("") + "</div>" +
+    '<div class="rules">' + esc(it.rules || "") + "</div></a>";
+}
+function renderList() {
+  const items = (DATA && DATA.items) || [];
+  const al = items.filter(x => x.alert), wl = items.filter(x => !x.alert);
+  $("#t1").textContent = "Alarm (" + al.length + ")";
+  $("#t2").textContent = "Izleme (" + wl.length + ")";
+  $("#t1").className = "tab" + (TAB === 1 ? " on" : "");
+  $("#t2").className = "tab" + (TAB === 2 ? " on" : "");
+  const show = TAB === 1 ? al : wl;
+  $("#list").innerHTML = show.length ? show.map(card).join("") :
+    '<div class="empty">' + (DATA ? (TAB === 1 ? "Su an alarm esigini gecen hisse yok." : "Izleme listesi bos.") : "Henuz tarama sonucu yok. Actions sekmesinden scan modunu bir kez calistir.") + "</div>";
+}
+function renderHist() {
+  const h = ((DATA && DATA.history) || []).slice().reverse().slice(0, 30);
+  if (!h.length) { $("#hist").innerHTML = '<div class="empty">Henuz kayitli sinyal yok.</div>'; return; }
+  $("#hist").innerHTML = "<table><tr><th>Hisse</th><th>Tarih</th><th>Sinyal $</th><th>Simdi $</th><th>Fark</th></tr>" +
+    h.map(x => '<tr><td><b>' + esc(x.ticker) + "</b></td><td>" + esc(x.date.slice(5)) + "</td><td>" + num(x.price) + "</td><td>" + num(x.now) + "</td><td class='" + (x.ret == null ? "" : x.ret >= 0 ? "up" : "dn") + "'>" + (x.ret == null ? "-" : (x.ret > 0 ? "+" : "") + x.ret.toFixed(1) + "%") + "</td></tr>").join("") + "</table>";
+}
+let BT = null, THR = 80;
+function renderBT() {
+  if (!BT) { $("#bt").innerHTML = '<div class="empty">Backtest sonucu yok. Actions sekmesinden backtest modunu calistir.</div>'; return; }
+  const maxLift = Math.max(...BT.score_quality.map(x => x.lift), 1.5);
+  let html = '<div class="sub">Rastgele bir gunde ' + BT.horizon + ' gunde %' + Math.round(BT.rocket * 100) + '+ zirve ihtimali: %' + num(BT.base_rate, 1) + ' (sari cizgi). Skor yukseldikce ihtimal artiyor:</div>';
+  html += BT.score_quality.map(x => '<div class="lift"><b>Skor ' + x.thr + '+</b><div class="t"><i style="width:' + (x.lift / maxLift * 100) + '%"></i><u style="left:' + (1 / maxLift * 100) + '%"></u></div><span>' + num(x.lift, 1) + "x</span></div>").join("");
+  const thrs = [...new Set(BT.strategies.map(x => x.thr))];
+  if (!thrs.includes(THR)) THR = thrs[thrs.length - 1];
+  html += '<div class="sub" style="margin-top:16px">Islem basina ortalama getiri (maliyet %' + Math.round(BT.cost * 100) + ' dahil). Skor esigi:</div><div class="tabs">' +
+    thrs.map(t => '<button class="tab' + (t === THR ? " on" : "") + '" data-t="' + t + '">' + t + "+</button>").join("") + "</div>";
+  const rows = BT.strategies.filter(x => x.thr === THR);
+  const mx = Math.max(...rows.map(x => Math.abs(x.avg)), 0.5);
+  html += rows.map(x => {
+    const w = Math.abs(x.avg) / mx * 50, pos = x.avg >= 0;
+    return '<div class="dv"><span class="n">' + esc(x.name) + '</span><div class="z"><i style="' + (pos ? "left:50%" : "right:50%") + ";width:" + w + "%;background:" + (pos ? "#2ecc8f" : "#ff5d6c") + '"></i></div><span class="v ' + (pos ? "up" : "dn") + '">' + (pos ? "+" : "") + num(x.avg) + "% · PF " + num(x.pf) + "</span></div>";
+  }).join("");
+  html += '<div class="note">PF = toplam kazanc / toplam kayip. 1.2 ustu umut verici, 1 alti para kaybettirir. Veri sadece bugun listede olan hisseleri icerir, gercek sonuc biraz daha kotu olurdu.</div>';
+  $("#bt").innerHTML = html;
+  document.querySelectorAll("#bt .tab").forEach(b => b.onclick = () => { THR = +b.dataset.t; renderBT(); });
+}
+function verdict() {
+  const v = $("#verdict");
+  if (!BT) { v.textContent = "Backtest henuz calistirilmadi. Sonuc gelmeden bu listeyi sadece arastirma baslangici olarak kullan."; return; }
+  const best = Math.max(...BT.strategies.map(x => x.avg));
+  if (best <= 0) {
+    v.textContent = "Backtest sonucu: denenen hicbir al-sat kurali ortalamada kar getirmedi (en iyisi islem basina " + num(best) + "%). Liste bir arastirma baslangicidir, al-sat sinyali degil.";
+  } else {
+    v.className = "banner ok";
+    v.textContent = "Backtest'te en iyi kural islem basina ortalama +" + num(best) + "% verdi. Yine de gecmis performans gelecegi garanti etmez, kucuk pozisyonla ve stop-loss ile ilerle.";
+  }
+}
+(async () => {
+  DATA = await load("data.json"); BT = await load("backtest.json");
+  if (DATA && DATA.generated_at) {
+    const d = new Date(DATA.generated_at), age = (Date.now() - d) / 864e5;
+    $("#stamp").textContent = "Son tarama: " + d.toLocaleString("tr-TR", { timeZone: "Europe/Istanbul", dateStyle: "medium", timeStyle: "short" }) + " (TR saati) · " + (DATA.universe || 0) + " hisse tarandi" + (age > 3 ? " · veri eski olabilir" : "");
+  } else $("#stamp").textContent = "Henuz tarama yapilmadi";
+  $("#t1").onclick = () => { TAB = 1; renderList(); };
+  $("#t2").onclick = () => { TAB = 2; renderList(); };
+  verdict(); renderList(); renderHist(); renderBT();
+})();
+</script>
+</body>
+</html>
