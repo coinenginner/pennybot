@@ -20,7 +20,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 import pandas as pd
-import requests 
+import requests
 
 # ---------------- AYARLAR ----------------
 NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "BURAYA-KENDI-GIZLI-KONUN")
@@ -34,6 +34,11 @@ SEC_USER_AGENT = os.environ.get("SEC_USER_AGENT", "PennyBot ornek@eposta.com")  
 INSIDER_DAYS = 14          # son kac gunun yonetici alimlarina bakilsin
 INSIDER_MIN_USD = 10_000   # bu tutarin ustundeki alimlar sayilir
 INSIDER_BONUS = 20
+COST = 0.03               # gidis-donus tahmini spread/kayma maliyeti (%3)
+STOP = 0.10               # canli alarmda onerilen stop-loss
+TARGET = 0.20             # canli alarmda onerilen kar hedefi
+EXITS = [(0.10, 0.20), (0.10, 0.30), (0.15, 0.30), (0.08, 0.15)]  # backtest (stop, hedef)
+NAMES = {}
 SCAN_EVERY_MIN = 30
 # -----------------------------------------
 
@@ -87,7 +92,7 @@ def add_features(df):
     d["updown"] = up / dn.replace(0, np.nan)
     d["acc_bonus"] = d["obv_accum"] * 8 + d["ad_up"] * 4 + (d["updown"] >= 1.5) * 8
     d["score_base"] = score
-    d["score"] = score + d["acc_bonus"]
+    d["score"] = score  # birikim gostergeleri backtest'te fayda saglamadi, skora dahil degil
 
     # Gelecek sonuclar (sadece backtest icin). Giris: sinyal gununun ertesi acilisi.
     entry = o.shift(-1)
@@ -97,12 +102,35 @@ def add_features(df):
     return d
 
 
+def simulate_exit(d, stop, target, cost=COST):
+    """Sinyal gunu ertesi acilistan gir; stop/hedef/5. gun kapanisindan hangisi once olursa cik.
+    Ayni gun hem stop hem hedef gorulurse temkinli davranip stop varsayilir."""
+    entry = d["Open"].shift(-1)
+    sp, tp = entry * (1 - stop), entry * (1 + target)
+    res = pd.Series(np.nan, index=d.index)
+    done = pd.Series(False, index=d.index)
+    for k in range(1, HORIZON + 1):
+        lo, hi, op = d["Low"].shift(-k), d["High"].shift(-k), d["Open"].shift(-k)
+        hit_stop = (~done) & (lo <= sp)
+        hit_tgt = (~done) & (~hit_stop) & (hi >= tp)
+        exit_px = np.where(op < sp, op, sp)  # asagi bosluk varsa acilista cik
+        res[hit_stop] = (exit_px[hit_stop.values] / entry[hit_stop] - 1)
+        res[hit_tgt] = target
+        done = done | hit_stop | hit_tgt
+    last = d["Close"].shift(-HORIZON) / entry - 1
+    res[~done] = last[~done]
+    res[entry.isna() | d["Close"].shift(-HORIZON).isna()] = np.nan
+    return res - cost
+
+
 def backtest(data):
     frames = []
     for t, df in data.items():
         if len(df) < 120:
             continue
         f = add_features(df)
+        for i, (st, tg) in enumerate(EXITS):
+            f[f"ex{i}"] = simulate_exit(f, st, tg)
         f["ticker"] = t
         frames.append(f)
     if not frames:
@@ -113,24 +141,27 @@ def backtest(data):
     base = (all_["fwd_max"] >= ROCKET).mean()
     print(f"\nIncelenen gun-hisse sayisi: {len(all_):,}")
     print(f"Baz oran (rastgele gun, {HORIZON} gunde %{ROCKET*100:.0f}+ zirve): %{base*100:.2f}")
-    for col, title in (("score_base", "SADECE HACIM/TREND SKORU"),
-                       ("score", "HACIM/TREND + BIRIKIM GOSTERGELERI")):
-        print(f"\n=== {title} ===")
-        print(f"{'Esik':>5} {'Sinyal':>8} {'Isabet%':>8} {'Lift':>6} {'Ort.5g kapanis%':>16} {'Medyan%':>8} {'Ort.zirve%':>11}")
-        for thr in (40, 50, 60, 70, 80, 90):
-            sub = all_[all_[col] >= thr]
-            if len(sub) < 20:
-                print(f"{thr:>5} {len(sub):>8}  (yetersiz sinyal)")
-                continue
+    print("\n=== SKOR KALITESI ===")
+    print(f"{'Esik':>5} {'Sinyal':>8} {'Isabet%':>8} {'Lift':>6}")
+    for thr in (60, 70, 80, 90):
+        sub = all_[all_["score"] >= thr]
+        if len(sub) >= 20:
             hit = (sub["fwd_max"] >= ROCKET).mean()
-            print(
-                f"{thr:>5} {len(sub):>8} {hit*100:>8.2f} {hit/base if base else float('nan'):>6.2f} "
-                f"{sub['fwd_close'].mean()*100:>16.2f} {sub['fwd_close'].median()*100:>8.2f} {sub['fwd_max'].mean()*100:>11.2f}"
-            )
-    print(
-        "\nOkuma: Ikinci tablonun lift'i birincisinden yuksekse birikim gostergeleri ise yariyor demektir. "
-        "'Ort.5g kapanis' negatifse pozisyonu 5 gun tutmak zarar ettiriyor (cikis stratejisi sart)."
-    )
+            print(f"{thr:>5} {len(sub):>8} {hit*100:>8.2f} {hit/base:>6.2f}")
+    print(f"\n=== CIKIS SIMULASYONU (maliyet %{COST*100:.0f} dahil, islem basina getiri) ===")
+    print(f"{'Esik':>5} {'Stop':>5} {'Hedef':>6} {'Islem':>7} {'Kazanc%':>8} {'Ort%':>7} {'Medyan%':>8} {'ProfitF':>8}")
+    for thr in (70, 80, 90):
+        sub = all_[all_["score"] >= thr]
+        if len(sub) < 20:
+            continue
+        for i, (st, tg) in enumerate(EXITS):
+            r = sub[f"ex{i}"].dropna()
+            gain, loss = r[r > 0].sum(), -r[r < 0].sum()
+            pf = gain / loss if loss else float("nan")
+            print(f"{thr:>5} {st*100:>4.0f}% {tg*100:>5.0f}% {len(r):>7} {(r>0).mean()*100:>8.1f} "
+                  f"{r.mean()*100:>7.2f} {r.median()*100:>8.2f} {pf:>8.2f}")
+    print("\nOkuma: 'Ort%' islem basina ortalama getiri. Pozitif ve ProfitF > 1.2 ise umut var; "
+          "negatif/1'in altindaysa bu kurallarla para kazandirmiyor demektir.")
     print("Not: Yonetici alimi (Form 4) sadece canli taramada skora girer, backtest'te yoktur.")
     print("Not: Veri sadece su an listede kalan hisseleri icerir (survivorship bias), sonuclar iyimser olabilir.")
 
@@ -148,6 +179,8 @@ def load_universe(limit=None):
         df = df[df[col].astype(str).str.isalpha()]
         df = df[(df["ETF"] == "N") & (df["Test Issue"] == "N")]
         syms += df[col].tolist()
+        for sym, nm in zip(df[col], df["Security Name"]):
+            NAMES[sym] = str(nm).split(" - ")[0]
     syms = sorted(set(syms))
     return syms[:limit] if limit else syms
 
@@ -278,16 +311,17 @@ def scan(limit=None):
         print("Esigi gecen hisse yok.")
         return
     lines = []
-    for t, s_, p, v, acc, usd, roles in rows:
-        extra = []
-        if acc:
-            extra.append("sessiz birikim")
+    for n, (t, s_, p, v, acc, usd, roles) in enumerate(rows, 1):
+        name = NAMES.get(t, "")[:35]
+        txt = (f"{n}) {t} - {name}\n"
+               f"   Fiyat ${p:.2f} | Skor {s_:.0f} | Hacim x{v:.1f}\n"
+               f"   Stop ${p*(1-STOP):.2f} (-%{STOP*100:.0f}) | Hedef ${p*(1+TARGET):.2f} (+%{TARGET*100:.0f})")
         if usd:
-            extra.append(f"yonetici alimi ${usd:,.0f} ({', '.join(roles)})")
-        lines.append(f"{t}  skor {s_:.0f}  ${p:.2f}  hacim x{v:.1f}" + (f"  [{'; '.join(extra)}]" if extra else ""))
-    msg = "\n".join(lines)
+            txt += f"\n   Yonetici alimi: ${usd:,.0f} ({', '.join(roles)})"
+        lines.append(txt)
+    msg = "\n\n".join(lines)
     print(msg)
-    notify("Penny Stock Alarmi", msg + "\n\nStop-loss koymayi unutma. Yatirim tavsiyesi degildir.")
+    notify("Penny Stock Alarmi", msg + "\n\nYatirim tavsiyesi degildir. Stop-loss kullan.")
 
 
 def main():
